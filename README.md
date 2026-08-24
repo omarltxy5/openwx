@@ -1,138 +1,180 @@
-# FSX Live Weather via FSUIPC
+# FSX Live Weather
 
-Fetches real-world METAR weather + GFS winds aloft for your FSX aircraft position every 15 minutes.
+Injects **real-world live weather** into Microsoft Flight Simulator X (FSX) through
+FSUIPC4. For your current aircraft position it fetches the nearest METAR and the GFS
+winds‑aloft model, then writes a SimConnect‑format METAR into FSX — surface conditions,
+altimeter setting, and upper winds/temperatures at every pressure level.
+
+The whole thing ships as **one 32‑bit Windows executable** (`FSXWeather.exe`) with the
+FSUIPC client library embedded. No Python, no Java, no .NET SDK, no separate bridge
+process.
+
+---
 
 ## Architecture
 
 ```
-┌──────────────────┐      TCP JSON       ┌──────────────────┐
-│  FSUIPCBridge.exe│◄───────────────────►│ weather_driver.py│
-│  (32-bit C#)     │  127.0.0.1:5000     │ (64-bit Python)  │
-└────────┬─────────┘                      └────────┬─────────┘
-         │ P/Invoke                                │ HTTP
-         ▼                                         ▼
-┌──────────────────┐                     ┌──────────────────┐
-│ FSUIPC_USER.DLL  │                     │  NOAA ADDS API   │
-│ (FSUIPC4 SDK)    │                     │  Open-Meteo GFS  │
-└────────┬─────────┘                     └──────────────────┘
-         │
-         ▼
-┌──────────────────┐
-│  FSX / FSUIPC4   │
-│  (32-bit sim)     │
-└──────────────────┘
+┌──────────────────────────────────────┐
+│          FSXWeather.exe              │   single 32-bit WinForms app
+│  (C#, .NET 4.0, FSUIPCClient.dll     │
+│   embedded as a resource)            │
+│                                       │
+│   ├─ FSUIPC offset reads (lat/lon/alt)│
+│   ├─ HTTP: IATAGeo  → nearest ICAO    │
+│   ├─ HTTP: MetarCentral → METAR        │
+│   ├─ HTTP: Open-Meteo GFS → winds aloft│
+│   └─ FSUIPC write @ 0xB000 (METAR)     │
+└───────────────┬──────────────────────┘
+                │ SimConnect / memory IPC
+                ▼
+        ┌──────────────────┐
+        │  FSX  +  FSUIPC4  │
+        └──────────────────┘
 ```
 
-**Why two processes?**
-FSUIPC4 (the version for FSX) is a 32-bit DLL. It can only be loaded by a 32-bit process. The C# bridge runs as 32-bit, reads FSUIPC offsets, and exposes them over TCP. The Python driver runs as 64-bit, handles METAR fetching, GFS winds aloft, scheduling, and any heavier logic.
+**Why a single 32‑bit exe?** FSUIPC4 is a 32‑bit in‑process module in FSX. Any program
+that talks to it through the official `FSUIPCClient.dll` must also be 32‑bit. The GUI app
+is compiled `/platform:x86` and the managed `FSUIPCClient.dll` is embedded, so it runs
+standalone next to FSX with nothing else to install or keep in sync.
+
+**How injection works.** FSX does not accept the binary FS2004 "New Weather Interface"
+(0xC800). The working method — the same one used by ActiveSky, FSRealWX and other weather
+engines — is to write a **SimConnect‑format METAR string** to FSUIPC offset **0xB000**.
+FSX then applies it as user‑defined weather. The string looks like:
+
+```
+KNUW METAR 0000Z 27009KT 10SM BKN010 OVC100 17/13 A3004 @@@ 50 3 209 22 | 100 -12 247 34
+```
+
+where the `@@@` extension carries winds aloft as `A T D S` groups:
+`A` = altitude in 100s of feet, `T` = temperature °C, `D` = direction °, `S` = speed kt.
+
+> Requires **FSUIPC4 ≥ 4.745** (the B000–B7FF METAR write area only works from that
+> version on) and, for the weather to actually be applied, a registered FSUIPC4 key.
+
+---
+
+## Features
+
+- Live aircraft position read every 5 s from FSUIPC.
+- Weather fetch on a configurable interval (1 / 5 / 15 / 30 min, default 15).
+- Worldwide METAR via **MetarCentral** (no API key).
+- Nearest station resolved via **IATAGeo** (works outside the US, no API key).
+- GFS winds aloft at 9 pressure levels (850 → 100 hPa) via **Open‑Meteo** (no key).
+- Cruise‑level wind summary (FL300 / FL350 / FL400) printed to the log.
+- Scrolling log window; **Connect / Start / Stop** buttons.
+
+---
 
 ## Prerequisites
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| **FSX** | any | Must be running with FSUIPC4 installed |
-| **FSUIPC4** | 4.977+ | Registered (free version works for reading) |
-| **FSUIPC_USER.DLL** | from FSUIPC4 SDK | Place next to bridge .exe |
-| **.NET Framework** | 4.0+ | Windows built-in |
-| **Python** | 3.10+ | 64-bit is fine |
+| **FSX** (boxed / Steam / SE) | any | Must be running with FSUIPC4 loaded |
+| **FSUIPC4** | ≥ 4.745, **registered** | Weather injection needs a registered key |
+| **.NET Framework** | 4.0+ | Built into Windows |
+| Administrator rights | — | Run the app elevated if FSX runs elevated |
 
-## Step 1 — Get FSUIPC_USER.DLL
+No Python or external runtime is required by the end user.
 
-Download the FSUIPC4 SDK from https://fsuipc.com/downloadspage/
+---
 
-Extract `FSUIPC_USER.DLL` (32-bit) and copy it into the `Bridge/bin/` folder (or wherever the bridge .exe lives).
+## Install (end users)
 
-## Step 2 — Build the Bridge
+Download `FSXWeather_Setup.exe` and run it as administrator. The installer:
 
-Run the build script from the project root:
+1. Detects the FSX install path from the registry (boxed / Dovetail / FSX‑SE) and
+   defaults to `D:\FSX\Modules` if none is found.
+2. Copies `FSXWeather.exe` into the FSX `Modules` folder.
+3. Creates Start‑Menu and Desktop shortcuts and an uninstaller.
 
-```bash
-powershell -ExecutionPolicy Bypass -File build.ps1
-```
+To use: launch **FSX Live Weather** (as admin if FSX is admin), click **Connect**, then
+**Start**.
 
-This uses `csc.exe` (C# 5 compiler from .NET Framework 4.0) to compile the bridge as a 32-bit executable.
+---
 
-Output: `Bridge\bin\FSUIPCBridge.exe`
+## Build from source (developers)
 
-## Step 3 — Run
+No Visual Studio or .NET SDK is required — the project compiles with the `csc.exe` that
+ships inside .NET Framework 4.x.
 
-Start FSX first, then open two terminals:
+### 1. FSUIPC SDK
 
-**Terminal 1 — Bridge (32-bit):**
-```bash
-cd Bridge\bin
-FSUIPCBridge.exe
-```
-
-**Terminal 2 — Driver (64-bit Python):**
-```bash
-cd driver
-python weather_driver.py
-```
-
-### Options
+Download the FSUIPC4 SDK from <https://fsuipc.com/> and extract the managed client
+library:
 
 ```
-python weather_driver.py --host 127.0.0.1 --port 5000 --interval 900 --inject
+FSUIPCDotNetClient2.4\DLL\4.0 Framework\FSUIPCClient.dll
 ```
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--host` | `127.0.0.1` | Bridge TCP host |
-| `--port` | `5000` | Bridge TCP port |
-| `--interval` | `900` (15 min) | Seconds between weather fetches |
-| `--inject` | off | Write weather data to FSUIPC (experimental) |
+The build scripts read it from:
+`C:\Users\Omar\Downloads\FSUIPC_SDK\dotnet_extracted\FSUIPCDotNetClient2.4`
+(edit the `$sdkDir` variable in the scripts if your path differs).
 
-## What it does
+### 2. Build the GUI
 
-1. Every 30 seconds: reads your aircraft lat/lon/alt from FSUIPC
-2. Every 15 minutes:
-   - Reverse-geocodes your position to the nearest METAR station
-   - Fetches the latest METAR from NOAA's aviation weather API
-   - Fetches GFS winds aloft from Open-Meteo (16 pressure levels, 1000–100 hPa)
-   - Prints summary of cruise-level winds (FL300/FL350/FL400)
-3. If `--inject` is set: writes wind layers, temperature layers, and surface pressure to FSUIPC via the NWI (New Weather Interface) write area at offset 0xC800
+```powershell
+powershell -ExecutionPolicy Bypass -File build_gui.ps1
+```
 
-### Data Sources
+Produces a single self‑contained `Gui\bin\FSXWeather.exe` with `FSUIPCClient.dll`
+embedded as a resource.
 
-| Data | Source | Rate Limit |
-|------|--------|------------|
-| METAR | NOAA ADDS XML API | Free, no key needed |
-| ICAO station lookup | api.weather.gov/points | Free, no key needed |
-| Winds aloft | Open-Meteo GFS API | Free, no key needed |
+### 3. Build the installer (optional)
 
-### NWI Write Area (0xC800)
+Requires [NSIS](https://nsis.sourceforge.io/) (installed via `winget install NSIS.NSIS`).
 
-The bridge writes a 4096-byte block to FSUIPC offset 0xC800 containing:
+```powershell
+powershell -ExecutionPolicy Bypass -File build_installer.ps1
+```
 
-| Offset | Size | Content |
-|--------|------|---------|
-| 0x000 | 2B | Command (NW_SET = 1) |
-| 0x004 | 4B | Signature ("WEAT") |
-| 0x028 | 2B | Pressure (QNH × 16) |
-| 0x034 | 4B | Temperature layer count |
-| 0x038 | 192B | Temperature layers (24 × 8B) |
-| 0x0F8 | 4B | Wind layer count |
-| 0x0FC | 384B | Wind layers (24 × 16B) |
+Copies the exe into `installer\` and runs `makensis` to produce
+`installer\FSXWeather_Setup.exe`.
 
-Each wind layer: altitude (m), speed (kt), gust (kt), direction, turbulence, shear, variance.
+---
 
-Each temperature layer: altitude (m), daytime temp (°C), day/night variance, dew point (°C).
+## Project layout
+
+| Path | Purpose |
+|------|---------|
+| `Gui/Program.cs` | The single‑exe WinForms app (everything lives here). |
+| `installer/FSXWeather.nsi` | NSIS script for the installer. |
+| `build_gui.ps1` | Compiles `FSXWeather.exe` (32‑bit, embedded FSUIPCClient). |
+| `build_installer.ps1` | Builds the NSIS installer. |
+| `driver/weather_driver.py` | Legacy 64‑bit Python driver (superseded by the GUI). |
+| `Bridge/Program.cs` | Legacy 32‑bit TCP bridge (superseded by the GUI). |
+| `build.ps1` | Legacy bridge build script. |
+| `start_weather.bat` | Legacy two‑process launcher (superseded). |
+
+The `driver/`, `Bridge/`, `build.ps1` and `start_weather.bat` files are kept for
+reference but are **no longer needed** — the GUI replaces the entire bridge + driver +
+batch workflow.
+
+---
+
+## Data sources (all free, no API key)
+
+| Data | Source | Notes |
+|------|--------|-------|
+| Nearest station | `iatageo.com/v2/airports/nearest` | Worldwide, works outside the US |
+| METAR | `metarcentral.com/api/weather/{icao}` | Worldwide |
+| Winds aloft (GFS) | `api.open-meteo.com/v1/gfs` | 9 pressure levels, knots |
+
+---
 
 ## Troubleshooting
 
-| Error | Fix |
-|-------|-----|
-| `Cannot reach bridge` | Make sure FSUIPCBridge.exe is running on the same port |
-| `FSUIPC version: 0.0 build 0` | FSX is not running or FSUIPC4 is not installed |
-| `IPC request contains bad data` | Bridge must be 32-bit; use `PlatformTarget=x86` |
-| `No METAR available` | You may be over open ocean; no nearby METAR station |
-| `NWI write failed` | FSUIPC may not be registered; get a license from simMarket |
-| `[gfs] Failed to fetch winds aloft` | Check internet connection; Open-Meteo may be rate-limited |
+| Symptom | Fix |
+|---------|-----|
+| "Connect" fails / FSUIPC error | FSX not running, or FSUIPC4 not installed/loaded |
+| Weather never changes in FSX | Register FSUIPC4; ensure version ≥ 4.745; confirm FSX weather mode flips to *User‑defined* after injection |
+| `METAR` column empty | You may be over open ocean with no nearby station (GLOB is used as fallback) |
+| `[gfs] failed` | Check internet; Open‑Meteo may be rate‑limited |
+| App won't start | Run as administrator if FSX is elevated |
 
-## Extending
+---
 
-- **IVAO METAR:** Replace `fetch_metar()` URL with `https://ivao.int/metar/{icao}` (requires IVAO account)
-- **Weather injection via SimConnect:** For proper weather, use SimConnect's `SimConnect_WeatherSetModeCustom` + `SimConnect_WeatherSetObservation`
-- **WebSocket bridge:** Replace the TCP server with a WebSocket server for browser-based dashboards
-- **Data logging:** Write position + METAR to CSV/SQLite for flight analysis
+## License
+
+Free for personal use. FSUIPC4 itself is a payware product by Pete Dowson / John Dowson
+and requires its own license for weather injection.
