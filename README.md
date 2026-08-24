@@ -107,9 +107,9 @@ library:
 FSUIPCDotNetClient2.4\DLL\4.0 Framework\FSUIPCClient.dll
 ```
 
-The build scripts read it from:
-`C:\Users\Omar\Downloads\FSUIPC_SDK\dotnet_extracted\FSUIPCDotNetClient2.4`
-(edit the `$sdkDir` variable in the scripts if your path differs).
+The build scripts read it from the `FSUIPCDotNetClient2.4` SDK folder
+(edit the `$sdkDir` variable in the scripts to point at your extracted SDK
+location).
 
 ### 2. Build the GUI
 
