@@ -1,0 +1,2 @@
+# No external dependencies - uses only stdlib
+# Python 3.10+ required (for str | None type hints)

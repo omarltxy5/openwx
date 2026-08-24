@@ -1,0 +1,13 @@
+# Build artifacts
+bin/
+obj/
+__pycache__/
+*.pyc
+
+# Binaries / third-party dependencies (build outputs)
+*.exe
+*.dll
+
+# Python virtual envs
+venv/
+.venv/

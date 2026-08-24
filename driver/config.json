@@ -1,0 +1,13 @@
+{
+  "bridge": {
+    "host": "127.0.0.1",
+    "port": 5000
+  },
+  "poll_interval_seconds": 900,
+  "inject_weather": false,
+  "metar_source": "noaa",
+  "notes": {
+    "inject_weather": "Experimental - writes METAR to FSUIPC offset 0xE800. For full realism use REX or ActiveSky.",
+    "metar_source": "noaa uses aviationweather.gov; set to 'ivao' for ivao.int"
+  }
+}
