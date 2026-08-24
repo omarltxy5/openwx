@@ -176,5 +176,11 @@ batch workflow.
 
 ## License
 
-Free for personal use. FSUIPC4 itself is a payware product by Pete Dowson / John Dowson
-and requires its own license for weather injection.
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the
+`LICENSE` file for the full text. In short: you are free to use, study, modify, and
+distribute it, provided that any derivative work is also released under the GPL-3.0 and
+the corresponding source is made available under the same terms.
+
+FSUIPC4 itself is a separate payware product by Pete Dowson / John Dowson and requires its
+own license for weather injection. This project is not affiliated with or endorsed by the
+FSUIPC authors.
