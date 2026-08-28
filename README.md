@@ -50,7 +50,7 @@ where the `@@@` extension carries winds aloft as `A T D S` groups:
 `A` = altitude in 100s of feet, `T` = temperature °C, `D` = direction °, `S` = speed kt.
 
 > Requires **FSUIPC4 ≥ 4.745** (the B000–B7FF METAR write area only works from that
-> version on) and, for the weather to actually be applied, a registered FSUIPC4 key.
+> version on) and, for the weather to actually be applied, FSUIPC.
 
 ---
 
