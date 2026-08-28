@@ -137,7 +137,7 @@ Copies the exe into `installer\` and runs `makensis` to produce
 
 | Path | Purpose |
 |------|---------|
-| `Gui/Program.cs` | The single‑exe WinForms app (everything lives here). |
+| `Gui/WeatherGui.cs` | The single‑exe WinForms app (current). `Gui/Program.cs` is legacy. |
 | `installer/FSXWeather.nsi` | NSIS script for the installer. |
 | `build_gui.ps1` | Compiles `FSXWeather.exe` (32‑bit, embedded FSUIPCClient). |
 | `build_installer.ps1` | Builds the NSIS installer. |
@@ -171,6 +171,79 @@ batch workflow.
 | `METAR` column empty | You may be over open ocean with no nearby station (GLOB is used as fallback) |
 | `[gfs] failed` | Check internet; Open‑Meteo may be rate‑limited |
 | App won't start | Run as administrator if FSX is elevated |
+
+---
+
+## Release notes — v1.0.0
+
+Plain-text release notes for this edition:
+
+```
+FSX Live Weather v1.0.0 — Single-EXE GUI Edition
+
+Highlights
+- Rewrote the entire weather injection mechanism. The FS2004-style
+  New Weather Interface (binary block at FSUIPC offset 0xC800) does
+  not work in FSX. Replaced with the SimConnect METAR string method
+  at FSUIPC offset 0xB000 (B000-BFFF, 4096 bytes) — the same method
+  used by FSRealWX and ActiveSky. The string is now
+  "ICAO METAR ddHHmmZ <surface> @@@ A T D S | ..." where @@@ carries
+  winds aloft (A=altitude in 100s ft, T=temp C, D=dir deg, S=speed kt).
+
+- Collapsed the old two-process architecture (32-bit C# TCP bridge
+  + 64-bit Python driver + batch launcher) into one 32-bit WinForms
+  exe (Gui/WeatherGui.cs). FSUIPCClient.dll is embedded as a resource
+  so the app is truly single-file. No Python or .NET SDK required.
+
+Fixes
+- SSL/TLS: .NET 4.0 defaults to TLS 1.0 and fails against modern
+  HTTPS hosts. Force SecurityProtocol to Ssl3|Tls|Tls11|Tls12
+  (48|192|768|3072) at startup so IATAGeo, MetarCentral and
+  Open-Meteo all connect.
+
+- Altitude reads 0 ft: offset 0x0570 as double misinterprets FSUnits
+  (long). Switched to offset 0x6020 (GPS altitude, double metres)
+  and convert to feet. Position now shows correct altitude.
+
+- Weather sets once then never again: B000 writes are deduplicated
+  by FSUIPC when the string is identical. Changed the METAR time
+  from fixed 0000Z to live UTC ddHHmmZ so every injection is unique,
+  and reuses a single class-level Offset<byte[]> at 0xB000 instead
+  of creating a new offset each time.
+
+- Winds aloft not setting (only QNH): fixed three bugs:
+  a) GFS hour selection — was always reading index 0 (midnight).
+     Now parses the "time" array and picks the current UTC hour.
+  b) JSON key collision — "wind_speed_850hPa" exists in both
+     hourly_units (string "kn") and hourly (array). Parser now skips
+     non-array values and finds the correct array.
+  c) @@@ formatting — sorted low->high, clamped ranges
+     (-1500..100000 ft, -250..100 C, 0..400 kt), and added the
+     required trailing " |" per the P3D/FSX SDK example.
+
+- METAR rejected (QNH/wind stayed at 1013.2/0kt): MetarCentral JSON
+  escapes "/" as "\/". The old minimal parser kept the backslash,
+  producing "33\/10" which SimConnect rejects. Added proper JSON
+  unescaping (\/ -> /, \\ -> \, \" -> "). Also strips RMK/NOSIG
+  and the original time group, and correctly extracts the ICAO
+  when the raw starts with "METAR".
+
+- Station coverage: writes the same METAR twice — first to the
+  nearest station ICAO, then 400 ms later to GLOB (global fallback).
+  FSX interpolates between stations, so enroute winds now apply.
+  Also writes QNH directly to offset 0x0330 (mb*16) as a fallback
+  because SimConnect with CAVOK sometimes leaves the altimeter at
+  standard pressure. Verification now reads both 0x0330 and 0x34A0
+  and ambient wind (0x0E90/0x0E92) 6 s after inject.
+
+Build / distribution
+- build_gui.ps1 now compiles Gui/WeatherGui.cs (x86, embedded
+  FSUIPCClient.dll). build_installer.ps1 produces
+  installer/FSXWeather_Setup.exe (NSIS, admin, auto-detects FSX
+  path, defaults to D:\FSX\Modules, Start Menu + Desktop shortcuts).
+- Added LICENSE (GPL-3.0) and removed device-specific SDK paths
+  from docs.
+```
 
 ---
 

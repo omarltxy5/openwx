@@ -19,7 +19,7 @@ if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir -Forc
     /r:"$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\System.Drawing.dll" `
     /res:"$fsuipcDll" `
     /out:"$outDir\FSXWeather.exe" `
-    (Join-Path $root "Gui\Program.cs")
+    (Join-Path $root "Gui\WeatherGui.cs")
 
 if ($LASTEXITCODE -ne 0) { Write-Host "[!!] Build failed"; exit 1 }
 Write-Host "[OK] Built single-file $outDir\FSXWeather.exe" -ForegroundColor Green

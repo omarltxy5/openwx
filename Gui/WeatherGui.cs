@@ -15,6 +15,8 @@ namespace FSXLiveWeather
         [STAThread]
         static void Main()
         {
+            // TLS 1.2 is required by iatageo/metarcentral/open-meteo
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072); } catch { }
             // Register resolver BEFORE any FSUIPC type is JITed.
             AppDomain.CurrentDomain.AssemblyResolve += ResolveFsuipc;
             Application.EnableVisualStyles();
@@ -49,7 +51,12 @@ namespace FSXLiveWeather
         // ---- FSUIPC offsets ----
         Offset<long> oLat = new Offset<long>(0x0560);
         Offset<long> oLon = new Offset<long>(0x0568);
-        Offset<double> oAlt = new Offset<double>(0x0570);
+        Offset<double> oAlt = new Offset<double>(0x6020); // GPS altitude in metres (FSUIPC offset 0x6020) - easier than FsAltitude at 0x0570
+        Offset<byte[]> oMetar = new Offset<byte[]>(0xB000, 4096); // reused for weather writes
+        Offset<short> oAmbientWindSpd = new Offset<short>(0x0E90); // ambient wind at aircraft, knots
+        Offset<short> oAmbientWindDir = new Offset<short>(0x0E92); // *360/65536
+        Offset<short> oKollsmanMb = new Offset<short>(0x0330); // altimeter setting mb*16
+        Offset<double> oSeaLevelPressure = new Offset<double>(0x34A0); // sea level pressure (QNH) double hPa
 
         // ---- UI ----
         Label lblConn;
@@ -125,7 +132,8 @@ namespace FSXLiveWeather
             Controls.Add(lblConn); Controls.Add(lblPos);
             Controls.Add(lblStation); Controls.Add(lblLast);
 
-            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+            // TLS 1.2 is required by iatageo/metarcentral/open-meteo on .NET 4.0
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072); } catch { }
 
             worker = new Thread(WorkerLoop);
             worker.IsBackground = true;
@@ -255,8 +263,49 @@ namespace FSXLiveWeather
             // 4. Build + inject
             string simMetar = BuildSimMetar(metar, icao, layers);
             Log("[inject] " + simMetar);
+            if (layers.Count == 0)
+                Log("[warn] No winds aloft layers - only surface/QNH will be set!");
+            // Write station-specific first
             WriteMetar(simMetar);
-            Log("[inject] Written to offset B000 (" + Encoding.ASCII.GetByteCount(simMetar) + " bytes)");
+            Log("[inject] Written to offset B000 (station " + (icao ?? "GLOB") + ", " + Encoding.ASCII.GetByteCount(simMetar) + " bytes)");
+
+            // Also write same weather to GLOB so it covers enroute / unknown stations (FSX interpolates between stations)
+            // Replace leading ICAO with GLOB but keep rest identical
+            string globMetar = "GLOB" + simMetar.Substring(simMetar.IndexOf(' '));
+            Thread.Sleep(400);
+            WriteMetar(globMetar);
+            Log("[inject] Written to offset B000 (GLOB, " + Encoding.ASCII.GetByteCount(globMetar) + " bytes)");
+
+            // Direct QNH write via offset 0x0330 as fallback (SimConnect METAR QNH sometimes ignored on ground)
+            try
+            {
+                double qnh = ExtractQnh(metar);
+                oKollsmanMb.Value = (short)(qnh * 16.0);
+                FSUIPCConnection.Process();
+                Log("[inject] Set QNH directly via 0x0330: " + qnh.ToString("F1", CultureInfo.InvariantCulture) + " hPa");
+            }
+            catch (Exception ex) { Log("[inject] QNH direct write failed: " + ex.Message); }
+
+            // 5. Verify ambient wind at aircraft after FSX applies it (6 s delay)
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(6000);
+                try
+                {
+                    FSUIPCConnection.Process();
+                    int spd = oAmbientWindSpd.Value;
+                    int dirRaw = oAmbientWindDir.Value & 0xFFFF;
+                    double dirDeg = dirRaw * 360.0 / 65536.0;
+                    double qnhMb = oKollsmanMb.Value / 16.0;
+                    double slp = oSeaLevelPressure.Value;
+                    Log(String.Format("[verify] Ambient wind at aircraft: {0}kt @ {1:F0} deg  (raw dir {2})  QNH 0x0330={3:F1} hPa  SLP 0x34A0={4:F1} hPa",
+                        spd, dirDeg, dirRaw, qnhMb, slp));
+                }
+                catch (Exception ex)
+                {
+                    Log("[verify] ambient read failed: " + ex.Message);
+                }
+            });
 
             lastMetar = metar ?? "(none)";
             SetLabel(lblLast, "Last weather: " + DateTime.Now.ToString("HH:mm") +
@@ -339,14 +388,30 @@ namespace FSXLiveWeather
                     "&wind_speed_unit=kn&forecast_days=1";
 
                 string json = HttpGet(url, "FSXLiveWeather/1.0");
+                int hourIdx = FindCurrentHourIndex(json);
+                Log("[wx] GFS hour index: " + hourIdx);
+                if (hourIdx < 0 || hourIdx > 23) hourIdx = 0;
 
                 foreach (int lev in PRESSURE_LEVELS)
                 {
-                    double? sp = JsonArr0(json, "wind_speed_" + lev + "hPa");
-                    double? di = JsonArr0(json, "wind_direction_" + lev + "hPa");
-                    double? te = JsonArr0(json, "temperature_" + lev + "hPa");
-                    double? gh = JsonArr0(json, "geopotential_height_" + lev + "hPa");
-                    if (!sp.HasValue || !di.HasValue || !te.HasValue || !gh.HasValue) continue;
+                    double? sp = JsonArrAt(json, "wind_speed_" + lev + "hPa", hourIdx);
+                    double? di = JsonArrAt(json, "wind_direction_" + lev + "hPa", hourIdx);
+                    double? te = JsonArrAt(json, "temperature_" + lev + "hPa", hourIdx);
+                    double? gh = JsonArrAt(json, "geopotential_height_" + lev + "hPa", hourIdx);
+                    // fallback to index 0 if current hour has no data
+                    if (!sp.HasValue) sp = JsonArrAt(json, "wind_speed_" + lev + "hPa", 0);
+                    if (!di.HasValue) di = JsonArrAt(json, "wind_direction_" + lev + "hPa", 0);
+                    if (!te.HasValue) te = JsonArrAt(json, "temperature_" + lev + "hPa", 0);
+                    if (!gh.HasValue) gh = JsonArrAt(json, "geopotential_height_" + lev + "hPa", 0);
+                    if (!sp.HasValue || !di.HasValue || !te.HasValue || !gh.HasValue)
+                    {
+                        Log(String.Format("[wx] GFS {0}hPa null (sp={1} di={2} te={3} gh={4})",
+                            lev, sp.HasValue ? sp.Value.ToString(CultureInfo.InvariantCulture) : "null",
+                            di.HasValue ? di.Value.ToString(CultureInfo.InvariantCulture) : "null",
+                            te.HasValue ? te.Value.ToString(CultureInfo.InvariantCulture) : "null",
+                            gh.HasValue ? gh.Value.ToString(CultureInfo.InvariantCulture) : "null"));
+                        continue;
+                    }
                     WindLayer wl = new WindLayer();
                     wl.Hpa = lev;
                     wl.AltM = (int)Math.Round(gh.Value);
@@ -438,14 +503,15 @@ namespace FSXLiveWeather
                 station = icao;
             }
 
+            string ts = DateTime.UtcNow.ToString("ddHHmm", CultureInfo.InvariantCulture) + "Z";
             StringBuilder sb = new StringBuilder();
-            sb.Append(station).Append(" METAR 0000Z ").Append(body.Trim());
-            sb.Length = sb.Length; // trim handled below
+            sb.Append(station).Append(" METAR ").Append(ts).Append(" ").Append(body.Trim());
             string head = sb.ToString().TrimEnd();
 
-            // Winds aloft extension
+            // Winds aloft extension  "@@@" format 2: A(100s ft) T(C) D(deg) S(kt)  " |" terminated, sorted low->high
             if (layers != null && layers.Count > 0)
             {
+                layers.Sort((x, y) => x.AltM.CompareTo(y.AltM));
                 StringBuilder w = new StringBuilder();
                 foreach (WindLayer lw in layers)
                 {
@@ -455,13 +521,14 @@ namespace FSXLiveWeather
                     int t = (int)Math.Round(lw.TempC);
                     if (t < -250) t = -250;
                     if (t > 100) t = 100;
-                    int d = lw.DirDeg % 360;
+                    int d = ((lw.DirDeg % 360) + 360) % 360;
                     int s = lw.SpeedKt;
                     if (s < 0) s = 0;
                     if (s > 400) s = 400;
                     if (w.Length > 0) w.Append(" | ");
                     w.Append(a).Append(' ').Append(t).Append(' ').Append(d).Append(' ').Append(s);
                 }
+                w.Append(" |"); // trailing pipe required by SimConnect parser (per P3D SDK example)
                 head = head + " @@@ " + w.ToString();
             }
             return head;
@@ -507,9 +574,7 @@ namespace FSXLiveWeather
             byte[] block = new byte[4096];
             Array.Copy(str, block, n);
             block[n] = 0;
-
-            Offset<byte[]> off = new Offset<byte[]>(0xB000, 4096);
-            off.Value = block;
+            oMetar.Value = block;
             FSUIPCConnection.Process();
         }
 
@@ -520,36 +585,121 @@ namespace FSXLiveWeather
         static string JsonGetString(string json, string key)
         {
             string needle = "\"" + key + "\"";
-            int i = json.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return null;
-            i = json.IndexOf(':', i + needle.Length);
-            if (i < 0) return null;
-            i++;
-            while (i < json.Length && json[i] == ' ') i++;
-            if (i >= json.Length || json[i] != '"') return null;
-            int s = i + 1;
-            int e = json.IndexOf('"', s);
-            return e > s ? json.Substring(s, e - s) : null;
+            int searchFrom = 0;
+            while (true)
+            {
+                int i = json.IndexOf(needle, searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (i < 0) return null;
+                i = json.IndexOf(':', i + needle.Length);
+                if (i < 0) return null;
+                i++;
+                while (i < json.Length && json[i] == ' ') i++;
+                if (i < json.Length && json[i] == '"')
+                {
+                    int s = i + 1;
+                    // find closing quote handling escapes
+                    int e = s;
+                    while (e < json.Length)
+                    {
+                        e = json.IndexOf('"', e);
+                        if (e < 0) return null;
+                        // check if quote is escaped
+                        int bs = 0;
+                        for (int k = e - 1; k >= s && json[k] == '\\'; k--) bs++;
+                        if (bs % 2 == 0) break; // not escaped
+                        e++;
+                    }
+                    string raw = e > s ? json.Substring(s, e - s) : "";
+                    // JSON unescape: \/ -> /, \\ -> \, \" -> ", \n etc.
+                    raw = raw.Replace("\\/", "/").Replace("\\\"", "\"").Replace("\\\\", "\\");
+                    return raw;
+                }
+                // not a string value (e.g. number) - this key occurrence isn't the one we want
+                searchFrom = i + 1;
+            }
         }
 
         // First element of the numeric array assigned to key
         static double? JsonArr0(string json, string key)
         {
+            return JsonArrAt(json, key, 0);
+        }
+
+        static double? JsonArrAt(string json, string key, int idx)
+        {
             string needle = "\"" + key + "\"";
-            int i = json.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return null;
-            i = json.IndexOf('[', i + needle.Length);
-            if (i < 0) return null;
-            i++;
-            while (i < json.Length && (json[i] == ' ' || json[i] == '\n' || json[i] == '\r')) i++;
-            int j = i;
-            const string numChars = "-+.eE0123456789";
-            while (j < json.Length && numChars.IndexOf(json[j]) >= 0) j++;
-            if (j == i) return null;
-            double d;
-            if (double.TryParse(json.Substring(i, j - i), NumberStyles.Float,
-                CultureInfo.InvariantCulture, out d)) return d;
-            return null;
+            int searchFrom = 0;
+            while (true)
+            {
+                int i = json.IndexOf(needle, searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (i < 0) return null;
+                int colon = json.IndexOf(':', i + needle.Length);
+                if (colon < 0) return null;
+                int p = colon + 1;
+                while (p < json.Length && (json[p] == ' ' || json[p] == '\n' || json[p] == '\r' || json[p] == '\t')) p++;
+                if (p >= json.Length || json[p] != '[')
+                {
+                    // this occurrence is not an array (e.g. inside hourly_units where value is "kn") - keep searching
+                    searchFrom = i + needle.Length;
+                    continue;
+                }
+                int arrStart = p; // position of '['
+                int depth = 0; int start = arrStart + 1; int count = 0;
+                for (int j = arrStart + 1; j < json.Length; j++)
+                {
+                    char c = json[j];
+                    if (c == '[') depth++;
+                    else if (c == ']')
+                    {
+                        if (depth == 0) break;
+                        depth--;
+                    }
+                    else if (c == ',' && depth == 0)
+                    {
+                        if (count == idx)
+                        {
+                            string v = json.Substring(start, j - start).Trim();
+                            double d2;
+                            if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d2)) return d2;
+                            return null;
+                        }
+                        count++; start = j + 1;
+                    }
+                }
+                if (count == idx)
+                {
+                    int e = json.IndexOf(']', start);
+                    if (e < 0) return null;
+                    string v = json.Substring(start, e - start).Trim();
+                    double d2;
+                    if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d2)) return d2;
+                }
+                return null;
+            }
+        }
+
+        static int FindCurrentHourIndex(string json)
+        {
+            try
+            {
+                int t = json.IndexOf("\"time\"", StringComparison.OrdinalIgnoreCase);
+                if (t < 0) return 0;
+                t = json.IndexOf('[', t);
+                if (t < 0) return 0;
+                int e = json.IndexOf(']', t);
+                if (e < 0) return 0;
+                string arr = json.Substring(t + 1, e - t - 1);
+                string[] times = arr.Split(',');
+                string now = DateTime.UtcNow.ToString("yyyy-MM-ddTHH", CultureInfo.InvariantCulture);
+                for (int i = 0; i < times.Length; i++)
+                {
+                    string ti = times[i].Trim().Trim('"');
+                    if (ti.StartsWith(now)) return i;
+                }
+                // fallback: closest to current hour
+                return Math.Max(0, Math.Min(times.Length - 1, DateTime.UtcNow.Hour));
+            }
+            catch { return 0; }
         }
     }
 }
