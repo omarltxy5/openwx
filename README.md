@@ -50,7 +50,7 @@ where the `@@@` extension carries winds aloft as `A T D S` groups:
 `A` = altitude in 100s of feet, `T` = temperature °C, `D` = direction °, `S` = speed kt.
 
 > Requires **FSUIPC4 ≥ 4.745** (the B000–B7FF METAR write area only works from that
-> version on) and, for the weather to actually be applied, FSUIPC.
+> version on). No FSUIPC registration required — weather injection works with the free version.
 
 ---
 
@@ -71,7 +71,7 @@ where the `@@@` extension carries winds aloft as `A T D S` groups:
 | Component | Version | Notes |
 |-----------|---------|-------|
 | **FSX** (boxed / Steam / SE) | any | Must be running with FSUIPC4 loaded |
-| **FSUIPC4** | ≥ 4.745, **registered** | Weather injection needs a registered key |
+| **FSUIPC4** | ≥ 4.745 | No registration required |
 | **.NET Framework** | 4.0+ | Built into Windows |
 | Administrator rights | — | Run the app elevated if FSX runs elevated |
 
@@ -167,7 +167,7 @@ batch workflow.
 | Symptom | Fix |
 |---------|-----|
 | "Connect" fails / FSUIPC error | FSX not running, or FSUIPC4 not installed/loaded |
-| Weather never changes in FSX | Register FSUIPC4; ensure version ≥ 4.745; confirm FSX weather mode flips to *User‑defined* after injection |
+| Weather never changes in FSX | Ensure FSUIPC4 ≥ 4.745; confirm FSX weather mode flips to *User‑defined* after injection |
 | `METAR` column empty | You may be over open ocean with no nearby station (GLOB is used as fallback) |
 | `[gfs] failed` | Check internet; Open‑Meteo may be rate‑limited |
 | App won't start | Run as administrator if FSX is elevated |
