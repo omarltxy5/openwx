@@ -15,7 +15,7 @@ namespace FSXLiveWeather
         [STAThread]
         static void Main()
         {
-            // TLS 1.2 is required by iatageo/metarcentral/open-meteo
+            // TLS 1.2 is required by iatageo/aviationweather.gov/open-meteo
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072); } catch { }
             // Register resolver BEFORE any FSUIPC type is JITed.
             AppDomain.CurrentDomain.AssemblyResolve += ResolveFsuipc;
@@ -43,6 +43,49 @@ namespace FSXLiveWeather
                     return Assembly.Load(ms.ToArray());
                 }
             }
+        }
+    }
+
+    // NOAA Aviation Weather Center returns plain-text METARs, not JSON.
+    internal static class NoaaMetar
+    {
+        internal static string NormalizeIcao(string icao)
+        {
+            if (String.IsNullOrEmpty(icao)) return null;
+            string code = icao.Trim().ToUpperInvariant();
+            if (code.Length != 4) return null;
+            foreach (char c in code)
+                if (c < 'A' || c > 'Z') return null;
+            return code;
+        }
+
+        internal static string ParseRaw(string raw, string icao)
+        {
+            if (String.IsNullOrEmpty(raw)) return null;
+            using (StringReader reader = new StringReader(raw))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    string[] tokens = line.Trim().Split(
+                        new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    int i = 0;
+                    while (i < tokens.Length &&
+                        (tokens[i] == "METAR" || tokens[i] == "SPECI" || tokens[i] == "COR"))
+                        i++;
+
+                    // Expect the requested station, a DDHHMMZ timestamp, and weather.
+                    // Do not hand an HTML/error body or another station to the simulator.
+                    if (tokens.Length <= i + 2 || tokens[i] != icao) continue;
+                    string time = tokens[i + 1];
+                    if (time.Length != 7 || time[6] != 'Z') continue;
+                    bool valid = true;
+                    for (int n = 0; n < 6; n++)
+                        if (time[n] < '0' || time[n] > '9') valid = false;
+                    if (valid) return String.Join(" ", tokens);
+                }
+            }
+            return null;
         }
     }
 
@@ -132,7 +175,7 @@ namespace FSXLiveWeather
             Controls.Add(lblConn); Controls.Add(lblPos);
             Controls.Add(lblStation); Controls.Add(lblLast);
 
-            // TLS 1.2 is required by iatageo/metarcentral/open-meteo on .NET 4.0
+            // TLS 1.2 is required by iatageo/aviationweather.gov/open-meteo on .NET 4.0
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072); } catch { }
 
             worker = new Thread(WorkerLoop);
@@ -323,9 +366,13 @@ namespace FSXLiveWeather
             req.Timeout = 15000;
             req.ReadWriteTimeout = 15000;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
-                return sr.ReadToEnd();
+                // AviationWeather returns HTTP 204 when no METAR is available.
+                if (resp.StatusCode == HttpStatusCode.NoContent) return String.Empty;
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    return sr.ReadToEnd();
+                }
             }
         }
 
@@ -346,13 +393,23 @@ namespace FSXLiveWeather
 
         string FetchMetar(string icao)
         {
+            string code = NoaaMetar.NormalizeIcao(icao);
+            if (code == null)
+            {
+                Log("[wx] Invalid ICAO for METAR lookup: " + icao);
+                return null;
+            }
+
             try
             {
-                string url = "https://metarcentral.com/api/weather/" + icao;
-                string json = HttpGet(url, "Mozilla/5.0");
-                return JsonGetString(json, "raw");
+                string url = "https://aviationweather.gov/api/data/metar?ids=" + code + "&format=raw";
+                string raw = HttpGet(url, "FSXLiveWeather/1.1");
+                string metar = NoaaMetar.ParseRaw(raw, code);
+                if (metar == null && raw.Trim().Length > 0)
+                    Log("[wx] NOAA response contained no valid METAR for " + code);
+                return metar;
             }
-            catch (Exception ex) { Log("[wx] METAR fetch failed: " + ex.Message); }
+            catch (Exception ex) { Log("[wx] NOAA METAR fetch failed: " + ex.Message); }
             return null;
         }
 
