@@ -21,7 +21,7 @@ process.
 │                                       │
 │   ├─ FSUIPC offset reads (lat/lon/alt)│
 │   ├─ HTTP: IATAGeo  → nearest ICAO    │
-│   ├─ HTTP: MetarCentral → METAR        │
+│   ├─ HTTP: NOAA AWC → METAR            │
 │   ├─ HTTP: Open-Meteo GFS → winds aloft│
 │   └─ FSUIPC write @ 0xB000 (METAR)     │
 └───────────────┬──────────────────────┘
@@ -58,7 +58,7 @@ where the `@@@` extension carries winds aloft as `A T D S` groups:
 
 - Live aircraft position read every 5 s from FSUIPC.
 - Weather fetch on a configurable interval (1 / 5 / 15 / 30 min, default 15).
-- Worldwide METAR via **MetarCentral** (no API key).
+- Worldwide station METAR reports via **NOAA Aviation Weather Center** (no API key).
 - Nearest station resolved via **IATAGeo** (works outside the US, no API key).
 - GFS winds aloft at 9 pressure levels (850 → 100 hPa) via **Open‑Meteo** (no key).
 - Cruise‑level wind summary (FL300 / FL350 / FL400) printed to the log.
@@ -157,7 +157,7 @@ batch workflow.
 | Data | Source | Notes |
 |------|--------|-------|
 | Nearest station | `iatageo.com/v2/airports/nearest` | Worldwide, works outside the US |
-| METAR | `metarcentral.com/api/weather/{icao}` | Worldwide |
+| METAR | `aviationweather.gov/api/data/metar?ids={icao}&format=raw` | Worldwide reporting stations; raw text, HTTP 204 if no report |
 | Winds aloft (GFS) | `api.open-meteo.com/v1/gfs` | 9 pressure levels, knots |
 
 ---
@@ -168,7 +168,7 @@ batch workflow.
 |---------|-----|
 | "Connect" fails / FSUIPC error | FSX not running, or FSUIPC4 not installed/loaded |
 | Weather never changes in FSX | Ensure FSUIPC4 ≥ 4.745; confirm FSX weather mode flips to *User‑defined* after injection |
-| `METAR` column empty | You may be over open ocean with no nearby station (GLOB is used as fallback) |
+| No METAR available | Check that the nearest ICAO reports METAR to NOAA; a missing report is treated as unavailable (existing fallback behavior). |
 | `[gfs] failed` | Check internet; Open‑Meteo may be rate‑limited |
 | App won't start | Run as administrator if FSX is elevated |
 
