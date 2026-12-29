@@ -39,8 +39,10 @@ standalone next to FSX with nothing else to install or keep in sync.
 
 **How injection works.** FSX does not accept the binary FS2004 "New Weather Interface"
 (0xC800). The working method — the same one used by ActiveSky, FSRealWX and other weather
-engines — is to write a **SimConnect‑format METAR string** to FSUIPC offset **0xB000**.
-FSX then applies it as user‑defined weather. The string looks like:
+engines — is to send a **SimConnect‑format METAR string** to FSUIPC offset **0xB000**.
+The writable region is **0xB000–0xB7FF (2,048 bytes)**; 0xB800–0xBFFF is
+for weather readback. The app sends data through an isolated write-only IPC group.
+A successful IPC write does not prove FSX applied the observation. The string looks like:
 
 ```
 KNUW METAR 0000Z 27009KT 10SM BKN010 OVC100 17/13 A3004 @@@ 50 3 209 22 | 100 -12 247 34
@@ -167,8 +169,8 @@ batch workflow.
 | Symptom | Fix |
 |---------|-----|
 | "Connect" fails / FSUIPC error | FSX not running, or FSUIPC4 not installed/loaded |
-| Weather never changes in FSX | Ensure FSUIPC4 ≥ 4.745; confirm FSX weather mode flips to *User‑defined* after injection |
-| No METAR available | Check that the nearest ICAO reports METAR to NOAA; a missing report is treated as unavailable (existing fallback behavior). |
+| Weather never changes in FSX | Ensure FSUIPC4 ≥ 4.745, load a flight, manually select **User-defined weather** if FSX stays in a theme or real-world mode, click **Update Now**, and compare the `[verify:before]` / `[verify:after]` wind and sea-level pressure logs. The cockpit BARO value is not ambient QNH. |
+| No METAR available | Check that the nearest ICAO reports METAR to NOAA. If both METAR and GFS are unavailable, no weather is injected. |
 | `[gfs] failed` | Check internet; Open‑Meteo may be rate‑limited |
 | App won't start | Run as administrator if FSX is elevated |
 
@@ -185,7 +187,7 @@ Highlights
 - Rewrote the entire weather injection mechanism. The FS2004-style
   New Weather Interface (binary block at FSUIPC offset 0xC800) does
   not work in FSX. Replaced with the SimConnect METAR string method
-  at FSUIPC offset 0xB000 (B000-BFFF, 4096 bytes) — the same method
+  at FSUIPC offset 0xB000 (B000-B7FF, 2048-byte write region) — the same method
   used by FSRealWX and ActiveSky. The string is now
   "ICAO METAR ddHHmmZ <surface> @@@ A T D S | ..." where @@@ carries
   winds aloft (A=altitude in 100s ft, T=temp C, D=dir deg, S=speed kt).
